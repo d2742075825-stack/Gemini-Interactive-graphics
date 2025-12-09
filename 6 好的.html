@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js 镜像粒子 - 修正版</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        
+        #ui-container {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(10, 10, 10, 0.85);
+            backdrop-filter: blur(12px); padding: 20px;
+            border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);
+            color: white; width: 220px; user-select: none;
+        }
+        select, input[type="color"] {
+            width: 100%; padding: 8px; margin-top: 5px; margin-bottom: 15px;
+            background: rgba(255,255,255,0.1); border: none; border-radius: 6px; color: white;
+        }
+        #video-preview {
+            position: absolute; bottom: 20px; left: 20px;
+            width: 200px; height: 150px;
+            border-radius: 8px; border: 2px solid #333;
+            transform: scaleX(-1); /* 视觉镜像 */
+        }
+        #fullscreen-btn {
+            position: absolute; bottom: 20px; right: 20px;
+            background: none; border: 1px solid rgba(255,255,255,0.5);
+            color: white; padding: 10px 20px; border-radius: 20px; cursor: pointer;
+        }
+        #fullscreen-btn:hover { background: white; color: black; }
+        #loader {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #00ffcc; pointer-events: none; text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader">系统启动中...<br><span style="font-size:12px;color:#666">请允许摄像头权限</span></div>
+
+    <div id="ui-container">
+        <h3 style="margin-top:0; color:#00ffcc">粒子控制器</h3>
+        <label>形态选择</label>
+        <select id="shape-select">
+            <option value="heart">💖 爱心</option>
+            <option value="saturn">🪐 土星</option>
+            <option value="star">⭐ 五角星</option>
+            <option value="knot">♾️ 莫比乌斯环</option>
+            <option value="fireworks">🎆 烟花</option>
+        </select>
+        <label>颜色</label>
+        <input type="color" id="color-picker" value="#00ffcc">
+        <div id="status-text" style="font-size:12px; color:#aaa;">等待手势...</div>
+    </div>
+
+    <button id="fullscreen-btn">全屏体验</button>
+    
+    <video id="video-input" style="display:none;" playsinline></video>
+    <canvas id="video-preview"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+    <script>
+        // --- 核心配置：如果方向依然不对，修改这里的 true 为 false ---
+        const CONFIG = {
+            mirrorX: true, // 控制左右镜像逻辑
+        };
+
+        // 1. Three.js 场景 setup
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 100);
+        camera.position.z = 25;
+        const renderer = new THREE.WebGLRenderer({antialias:true});
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // 2. 粒子初始化
+        const count = 20000;
+        const geo = new THREE.BufferGeometry();
+        const pos = new Float32Array(count*3);
+        const targetPos = new Float32Array(count*3);
+        for(let i=0; i<count*3; i++) {
+            pos[i] = (Math.random()-0.5)*100;
+            targetPos[i] = pos[i];
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const mat = new THREE.PointsMaterial({
+            color: 0x00ffcc, size: 0.2, transparent: true, opacity: 0.8,
+            blending: THREE.AdditiveBlending, depthWrite: false
+        });
+        const particles = new THREE.Points(geo, mat);
+        scene.add(particles);
+
+        // 3. 形状生成器
+        function makeShape(type) {
+            for(let i=0; i<count; i++) {
+                let x,y,z, i3=i*3;
+                if(type==='heart'){
+                    let t=Math.random()*Math.PI*2;
+                    let hx=16*Math.pow(Math.sin(t),3), hy=13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+                    x=hx*0.5; y=hy*0.5; z=(Math.random()-0.5)*5;
+                } else if(type==='saturn') {
+                    if(Math.random()<0.4){
+                        let th=Math.random()*6.28, ph=Math.acos(2*Math.random()-1), r=4;
+                        x=r*Math.sin(ph)*Math.cos(th); y=r*Math.sin(ph)*Math.sin(th); z=r*Math.cos(ph);
+                    } else {
+                        let a=Math.random()*6.28, r=6+Math.random()*5;
+                        x=r*Math.cos(a); z=r*Math.sin(a); y=(Math.random()-0.5)*0.5;
+                        let ty=y*Math.cos(0.5)-z*Math.sin(0.5), tz=y*Math.sin(0.5)+z*Math.cos(0.5); y=ty; z=tz;
+                    }
+                } else if(type==='star') {
+                    let r=8*Math.sqrt(Math.random()), a=Math.random()*6.28;
+                    let sr=8*(0.5+0.5*Math.abs(Math.cos(2.5*a)));
+                    let fr=Math.random()*sr; x=fr*Math.cos(a); y=fr*Math.sin(a); z=(Math.random()-0.5)*2;
+                } else if(type==='knot') {
+                    let u=Math.random()*6.28*10, v=Math.random()*6.28, p=3, q=4;
+                    let r=0.5*(2+Math.sin(q*u));
+                    x=(r*Math.cos(p*u)+0.3*Math.cos(v)*Math.cos(p*u))*5;
+                    y=(r*Math.sin(p*u)+0.3*Math.cos(v)*Math.sin(p*u))*5;
+                    z=(0.5*Math.cos(q*u)+0.3*Math.sin(v))*5;
+                } else { // fireworks
+                    let th=Math.random()*6.28, ph=Math.acos(2*Math.random()-1), r=Math.random()*12;
+                    x=r*Math.sin(ph)*Math.cos(th); y=r*Math.sin(ph)*Math.sin(th); z=r*Math.cos(ph);
+                }
+                targetPos[i3]=x; targetPos[i3+1]=y; targetPos[i3+2]=z;
+            }
+        }
+        makeShape('heart');
+
+        // --- 4. 关键修正：坐标映射 ---
+        function getPosFromScreen(x, y) {
+            const dist = camera.position.z;
+            const vFOV = THREE.MathUtils.degToRad(camera.fov);
+            const height = 2 * Math.tan(vFOV / 2) * dist;
+            const width = height * camera.aspect;
+
+            // MediaPipe x: 0(左) -> 1(右)
+            // Three.js x: -width/2(左) -> +width/2(右)
+            
+            let worldX;
+            if (CONFIG.mirrorX) {
+                // 修正逻辑：如果用户觉得反了，我们就不做 (1-x) 的翻转，直接映射
+                // 这里我把公式改成了直通，通常这能解决“反向”问题
+                worldX = (x - 0.5) * width; 
+            } else {
+                // 另一种模式：翻转输入
+                worldX = ((1 - x) - 0.5) * width;
+            }
+            
+            const worldY = -(y - 0.5) * height; // Y轴总是反的(屏幕向下增加，3D向上增加)
+            return { x: worldX, y: worldY };
+        }
+
+        // 5. MediaPipe
+        const video = document.getElementById('video-input');
+        const canvas = document.getElementById('video-preview');
+        const ctx = canvas.getContext('2d');
+        const status = document.getElementById('status-text');
+        
+        const handState = { detected:false, openness:0 };
+        const targetContainerPos = new THREE.Vector3();
+
+        const hands = new Hands({locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+        hands.setOptions({maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6});
+        
+        hands.onResults(results => {
+            ctx.save();
+            ctx.clearRect(0,0,canvas.width,canvas.height);
+            ctx.scale(-1, 1); // 预览画面保持镜像
+            ctx.translate(-canvas.width, 0);
+            ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+            
+            if(results.multiHandLandmarks.length > 0) {
+                document.getElementById('loader').style.display = 'none';
+                handState.detected = true;
+                const lm = results.multiHandLandmarks[0];
+                
+                // 计算位置
+                const px = (lm[0].x + lm[9].x)/2;
+                const py = (lm[0].y + lm[9].y)/2;
+                const world = getPosFromScreen(px, py);
+                targetContainerPos.set(world.x, world.y, 0);
+
+                // 计算开合
+                const d = Math.hypot(lm[4].x-lm[20].x, lm[4].y-lm[20].y);
+                handState.openness = Math.min(Math.max((d-0.05)*4, 0), 1);
+                status.innerText = `已连接 | 开合: ${(handState.openness*100).toFixed(0)}%`;
+                
+                // 画点
+                ctx.fillStyle = "#00ffcc";
+                for(let p of lm) { ctx.beginPath(); ctx.arc(p.x*canvas.width, p.y*canvas.height, 3,0,6.28); ctx.fill(); }
+            } else {
+                handState.detected = false;
+                status.innerText = "请将手放入镜头...";
+                targetContainerPos.set(0,0,0);
+            }
+            ctx.restore();
+        });
+
+        const cam = new Camera(video, {onFrame: async()=>{await hands.send({image:video})}, width:640, height:480});
+        cam.start();
+
+        // 6. UI事件
+        document.getElementById('shape-select').onchange = e => makeShape(e.target.value);
+        document.getElementById('color-picker').oninput = e => mat.color.set(e.target.value);
+        document.getElementById('fullscreen-btn').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+        window.onresize = () => { camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth,window.innerHeight); };
+
+        // 7. 动画循环
+        let curScale=1, curExp=0;
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+            
+            // 跟随平滑处理
+            particles.position.lerp(targetContainerPos, 0.1);
+            
+            // 状态计算
+            let tScale = handState.detected ? 1 + handState.openness*0.5 : 0.8;
+            let tExp = handState.detected ? handState.openness*8 : 0;
+            curScale += (tScale - curScale)*0.1;
+            curExp += (tExp - curExp)*0.1;
+
+            const pa = geo.attributes.position;
+            for(let i=0; i<count; i++) {
+                const i3=i*3;
+                const tx=targetPos[i3], ty=targetPos[i3+1], tz=targetPos[i3+2];
+                // 爆炸逻辑
+                const d = Math.sqrt(tx*tx+ty*ty+tz*tz)+0.001;
+                const dx=(tx/d)*curExp, dy=(ty/d)*curExp, dz=(tz/d)*curExp;
+                
+                const fx=(tx+dx)*curScale, fy=(ty+dy)*curScale, fz=(tz+dz)*curScale;
+                
+                pa.array[i3] += (fx - pa.array[i3])*0.15 + Math.sin(time*2+i)*0.03;
+                pa.array[i3+1] += (fy - pa.array[i3+1])*0.15;
+                pa.array[i3+2] += (fz - pa.array[i3+2])*0.15;
+            }
+            pa.needsUpdate = true;
+            particles.rotation.y += 0.005;
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>
